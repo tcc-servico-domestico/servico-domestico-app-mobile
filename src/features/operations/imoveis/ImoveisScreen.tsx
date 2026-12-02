@@ -25,6 +25,10 @@ type Screen =
 interface Props {
   readonly api: ImoveisApi;
   readonly session: OperationsSession;
+  readonly openCreateToken?: string;
+  readonly onCreateOpened?: () => void;
+  readonly onCreated?: (imovel: Imovel) => void;
+  readonly onCreateCancelled?: () => void;
 }
 
 function friendlyError(error: unknown): string {
@@ -45,7 +49,7 @@ function serverErrors(error: unknown): ImovelFormErrors {
   return errors;
 }
 
-export function ImoveisScreen({ api, session }: Props) {
+export function ImoveisScreen({ api, session, openCreateToken, onCreateOpened, onCreated, onCreateCancelled }: Props) {
   const canManageImoveis = session.roles.includes('Cliente');
   const { fontScale } = useWindowDimensions();
   const [screen, setScreen] = useState<Screen>({ name: 'list' });
@@ -64,6 +68,14 @@ export function ImoveisScreen({ api, session }: Props) {
   const [creationAttempt, setCreationAttempt] = useState<CreationAttempt | null>(null);
   const [creationDraft, setCreationDraft] = useState<ImovelFormValues>(emptyImovelForm);
   const [editDraft, setEditDraft] = useState<{ id: string; values: ImovelFormValues } | null>(null);
+  const lastCreateToken = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!canManageImoveis || !openCreateToken || lastCreateToken.current === openCreateToken) return;
+    lastCreateToken.current = openCreateToken;
+    setScreen((current) => current.name === 'form' ? current : { name: 'form' });
+    onCreateOpened?.();
+  }, [canManageImoveis, openCreateToken, onCreateOpened]);
 
   const load = useCallback(async (requestedPage: number, append: boolean) => {
     if (!canManageImoveis) return;
@@ -117,11 +129,15 @@ export function ImoveisScreen({ api, session }: Props) {
       });
       setScreen({ name: 'detail', imovel: saved });
       if (editing) setEditDraft(null);
+      else if (onCreated) {
+        try { onCreated(saved); }
+        catch { setActionError('O imóvel foi cadastrado, mas não foi possível retornar à solicitação. Volte à aba de serviços para continuar.'); }
+      }
       return saved;
     } finally {
       setMutating(false);
     }
-  }, [api]);
+  }, [api, onCreated]);
 
   const deactivate = useCallback(async (imovel: Imovel) => {
     if (deactivationInFlight.current) return;
@@ -136,10 +152,10 @@ export function ImoveisScreen({ api, session }: Props) {
     } catch (error) {
       if (error instanceof HttpProblemError && error.problem.status === 404) setScreen({ name: 'list' });
       else if (error instanceof HttpProblemError && error.problem.status === 409) {
-        setActionError('Este imóvel está vinculado a um serviço ativo. Finalize, cancele ou aguarde a expiração do serviço antes de inativá-lo.');
+        setActionError('Este imóvel está vinculado a um serviço ativo. Finalize, cancele ou aguarde a expiração do serviço antes de apagá-lo.');
       } else {
         setActionUncertain(true);
-        setActionError(`${friendlyError(error)} O resultado da inativação não foi confirmado. Atualize o imóvel antes de tentar novamente.`);
+        setActionError(`${friendlyError(error)} O resultado da exclusão não foi confirmado. Atualize o imóvel antes de tentar novamente.`);
       }
     } finally {
       deactivationInFlight.current = false;
@@ -163,7 +179,7 @@ export function ImoveisScreen({ api, session }: Props) {
       editDraft={editDraft && screen.imovel && editDraft.id === screen.imovel.id ? editDraft.values : null}
       setEditDraft={(values) => { if (screen.imovel) setEditDraft({ id: screen.imovel.id, values }); }}
       onUncertainEdit={() => { setActionUncertain(true); setActionError('O resultado da edição não foi confirmado. Atualize o imóvel antes de tentar novamente; seu rascunho foi preservado nesta tela.'); }}
-      onBack={() => setScreen(screen.imovel ? { name: 'detail', imovel: screen.imovel } : { name: 'list' })}
+      onBack={() => { if (!screen.imovel) onCreateCancelled?.(); setScreen(screen.imovel ? { name: 'detail', imovel: screen.imovel } : { name: 'list' }); }}
       onSave={(input, key) => save(input, key, screen.imovel)}
     />;
   }
@@ -189,9 +205,10 @@ export function ImoveisScreen({ api, session }: Props) {
     </>;
   }
 
+  const visibleItems = items.filter((item) => item.status !== 'Inativo');
   return (
     <FlatList style={styles.list} contentContainerStyle={[styles.container, fontScale > 1.3 && { paddingBottom: 96 }]}
-        data={items}
+        data={visibleItems}
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={loading && items.length > 0} onRefresh={refresh} />}
         onEndReached={loadMore}
@@ -201,10 +218,13 @@ export function ImoveisScreen({ api, session }: Props) {
             <MaterialCommunityIcons name="plus" size={22} color="#FFFFFF" /><Text style={styles.addButtonText}>Cadastrar imóvel</Text>
           </Pressable>
           {message ? <ErrorPanel message={message} onRetry={refresh} /> : null}
-          {loading && items.length === 0 ? <View style={styles.center}><ActivityIndicator accessibilityLabel="Carregando imóveis" /></View> : null}
-          {!loading && !message && items.length > 0 ? <Text accessibilityRole="header" style={styles.sectionTitle}>{items.every((item) => item.status === 'Ativo') ? 'Ativos' : 'Imóveis'}</Text> : null}
+          {loading && items.length === 0 ? <View accessible accessibilityLabel="Carregando imóveis" accessibilityState={{ busy: true }} style={styles.loadingList}>
+            <View style={styles.loadingPlaceholder}><ActivityIndicator color="#005B44" /><Text style={styles.muted}>Carregando imóveis</Text></View>
+            <View style={styles.loadingPlaceholder} /><View style={styles.loadingPlaceholder} />
+          </View> : null}
+          {!loading && !message && visibleItems.length > 0 ? <Text accessibilityRole="header" style={styles.sectionTitle}>{visibleItems.every((item) => item.status === 'Ativo') ? 'Ativos' : 'Imóveis'}</Text> : null}
           {!loading && !message && items.length === 0 && total > 0 ? <ErrorPanel message="A lista de imóveis veio incompleta. Tente novamente." onRetry={refresh} /> : null}
-          {!loading && !message && items.length === 0 && total === 0 ? <View style={styles.emptyCard}>
+          {!loading && !message && visibleItems.length === 0 && items.length >= total ? <View style={styles.emptyCard}>
             <View style={styles.emptyIcon}><MaterialCommunityIcons name="home-outline" size={28} color="#005B44" /></View>
             <Text accessibilityRole="header" style={styles.emptyTitle}>Nenhum imóvel ainda</Text>
             <Text style={styles.emptyText}>Cadastre o endereço onde o serviço vai acontecer.</Text>
@@ -228,14 +248,14 @@ export function ImoveisScreen({ api, session }: Props) {
 
 function PropertyButton({ title, onPress, disabled = false, busy = false, variant = 'primary' }: {
   readonly title: string; readonly onPress: () => void; readonly disabled?: boolean; readonly busy?: boolean;
-  readonly variant?: 'primary' | 'outline' | 'danger' | 'back';
+  readonly variant?: 'primary' | 'outline' | 'danger' | 'dangerSolid' | 'back';
 }) {
   const [focused, setFocused] = useState(false);
   return <Pressable accessibilityRole="button" accessibilityLabel={title}
     accessibilityState={{ disabled, busy }} disabled={disabled} onPress={onPress}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={({ pressed }) => [styles.propertyButton, variant === 'outline' && styles.propertyButtonOutline,
-      variant === 'danger' && styles.propertyButtonDanger, variant === 'back' && styles.propertyButtonBack,
+      variant === 'danger' && styles.propertyButtonDanger, variant === 'dangerSolid' && styles.propertyButtonDangerSolid, variant === 'back' && styles.propertyButtonBack,
       focused && styles.propertyButtonFocused, (pressed || disabled) && { opacity: 0.65 }]}>
     <Text style={[styles.propertyButtonText, variant === 'outline' && styles.propertyButtonOutlineText,
       variant === 'danger' && styles.propertyButtonDangerText, variant === 'back' && styles.propertyButtonBackText]}>{title}</Text>
@@ -252,11 +272,12 @@ function DeactivationConfirmation({ visible, pending, onCancel, onConfirm }: {
   return <Modal transparent visible={visible} animationType="fade" onRequestClose={onCancel}>
     <View style={styles.modalOverlay}>
       <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalCard}>
-        <Text accessibilityRole="header" style={styles.modalTitle}>Inativar imóvel?</Text>
-        <Text>Imóveis com serviço ativo não podem ser inativados.</Text>
+        <View style={styles.modalHandle} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
+        <Text accessibilityRole="header" style={styles.modalTitle}>Apagar imóvel?</Text>
+        <Text>Imóveis com serviço ativo não podem ser apagados. Os dados de serviços anteriores serão preservados.</Text>
         <View style={styles.actions}>
+          <PropertyButton variant="dangerSolid" title={pending ? 'Apagando…' : 'Confirmar exclusão'} onPress={onConfirm} disabled={pending} busy={pending} />
           <PropertyButton variant="outline" title="Cancelar" onPress={onCancel} disabled={pending} />
-          <PropertyButton variant="danger" title={pending ? 'Inativando…' : 'Confirmar inativação'} onPress={onConfirm} disabled={pending} busy={pending} />
         </View>
       </ScrollView>
     </View>
@@ -264,7 +285,12 @@ function DeactivationConfirmation({ visible, pending, onCancel, onConfirm }: {
 }
 
 function ErrorPanel({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
-  return <View style={styles.error}><Text accessibilityRole="alert">{message}</Text><PropertyButton variant="outline" title="Tentar novamente" onPress={onRetry} /></View>;
+  return <View style={styles.error} accessibilityRole="alert">
+    <MaterialCommunityIcons name="alert-outline" size={30} color="#A52F2F" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
+    <Text accessibilityRole="header" style={styles.errorTitle}>Não foi possível carregar</Text>
+    <Text style={styles.errorMessage}>{message}</Text>
+    <View style={styles.errorAction}><PropertyButton variant="outline" title="Tentar novamente" onPress={onRetry} /></View>
+  </View>;
 }
 
 function ImovelDetail({ imovel, pending, error, actionUncertain, onBack, onEdit, onDeactivate, onReload }: {
@@ -287,7 +313,7 @@ function ImovelDetail({ imovel, pending, error, actionUncertain, onBack, onEdit,
       <View style={styles.detailCard}><Text>Coordenadas: {imovel.latitude}, {imovel.longitude}</Text></View>
       {error ? <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}
       {actionUncertain ? <PropertyButton variant="outline" title="Atualizar imóvel" onPress={onReload} disabled={pending} /> : null}
-      <View style={styles.actions}><PropertyButton variant="outline" title="Editar imóvel" onPress={onEdit} disabled={pending || actionUncertain} /><PropertyButton variant="danger" title="Inativar imóvel" onPress={onDeactivate} disabled={pending || actionUncertain} /></View>
+      <View style={styles.actions}><PropertyButton variant="outline" title="Editar imóvel" onPress={onEdit} disabled={pending || actionUncertain} /><PropertyButton variant="danger" title="Apagar imóvel" onPress={onDeactivate} disabled={pending || actionUncertain} /></View>
     </ScrollView>
   );
 }
@@ -305,6 +331,9 @@ function ImovelForm({ imovel, pending, attempt, setAttempt, creationDraft, setCr
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [editUncertain, setEditUncertain] = useState(false);
   const submitting = useRef(false);
+  const fieldRefs = useRef<Partial<Record<keyof ImovelFormValues, TextInput | null>>>({});
+  const scrollRef = useRef<ScrollView>(null);
+  const fieldPositions = useRef<Partial<Record<keyof ImovelFormValues, number>>>({});
 
   const setValue = (field: keyof ImovelFormValues, value: string) => {
     setValues((current) => ({ ...current, [field]: value }));
@@ -316,12 +345,19 @@ function ImovelForm({ imovel, pending, attempt, setAttempt, creationDraft, setCr
     if (editUncertain || submitting.current) return;
     const validation = validateImovel(values);
     setErrors(validation);
-    if (Object.keys(validation).length > 0) return;
+    const firstInvalid = (['descricao', 'metragemQuadrada', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'cidade', 'uf', 'latitude', 'longitude'] as const).find((field) => validation[field]);
+    if (firstInvalid) {
+      const position = fieldPositions.current[firstInvalid];
+      if (position !== undefined) scrollRef.current?.scrollTo({ y: Math.max(0, position - 80), animated: false });
+      fieldRefs.current[firstInvalid]?.focus();
+      return;
+    }
     const input = toSaveImovelInput(values);
     const fingerprint = JSON.stringify(input);
     const nextAttempt = imovel ? { fingerprint, key: createIdempotencyKey() } : creationAttemptFor(attempt, fingerprint, createIdempotencyKey);
     if (!nextAttempt) {
       setSubmitError('O resultado da tentativa anterior ainda não foi confirmado. Volte à lista e atualize os imóveis antes de cadastrar outro com dados diferentes.');
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
       return;
     }
     if (!imovel) setAttempt(nextAttempt);
@@ -343,13 +379,14 @@ function ImovelForm({ imovel, pending, attempt, setAttempt, creationDraft, setCr
           ? friendlyError(error)
           : imovel ? `${friendlyError(error)} O resultado não foi confirmado. Volte e atualize o imóvel antes de editar novamente; os dados digitados serão preservados nesta tela.`
           : `${friendlyError(error)} O resultado não foi confirmado. Atualize a lista de imóveis antes de iniciar outra operação; para repetir esta tentativa, mantenha os mesmos dados.`);
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
     } finally {
       submitting.current = false;
     }
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <ScrollView ref={scrollRef} contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <PropertyButton variant="back" title="‹  Voltar" onPress={() => { if (imovel) setEditDraft(values); else setCreationDraft(values); onBack(); }} disabled={pending} />
       <Text accessibilityRole="header" style={styles.title}>{imovel ? 'Editar imóvel' : 'Cadastrar imóvel'}</Text>
       <Text>Campos marcados com * são obrigatórios. Confira os dados antes de salvar.</Text>
@@ -357,35 +394,37 @@ function ImovelForm({ imovel, pending, attempt, setAttempt, creationDraft, setCr
       {!imovel && attempt ? <Text accessibilityRole="alert">Há uma criação anterior com resultado não confirmado. Os dados foram preservados para que você possa consultá-los antes de repetir.</Text> : null}
       {submitError ? <Text accessibilityRole="alert" style={styles.errorText}>{submitError}</Text> : null}
       <Text accessibilityRole="header" style={styles.sectionTitle}>Identificação</Text>
-      <Field label="Descrição" value={values.descricao} onChangeText={(value) => setValue('descricao', value)} error={errors.descricao} />
-      <Field label="Metragem quadrada" value={values.metragemQuadrada} keyboardType="decimal-pad" onChangeText={(value) => setValue('metragemQuadrada', value)} error={errors.metragemQuadrada} />
+      <Field label="Descrição" value={values.descricao} focusRef={(input) => { fieldRefs.current.descricao = input; }} onFieldLayout={(y) => { fieldPositions.current.descricao = y; }} onChangeText={(value) => setValue('descricao', value)} error={errors.descricao} />
+      <Field label="Metragem quadrada" value={values.metragemQuadrada} focusRef={(input) => { fieldRefs.current.metragemQuadrada = input; }} onFieldLayout={(y) => { fieldPositions.current.metragemQuadrada = y; }} keyboardType="decimal-pad" onChangeText={(value) => setValue('metragemQuadrada', value)} error={errors.metragemQuadrada} />
       <Text accessibilityRole="header" style={styles.sectionTitle}>Endereço</Text>
-      <Field label="CEP" value={values.cep} keyboardType="number-pad" onChangeText={(value) => setValue('cep', value)} error={errors.cep} required />
-      <Field label="Logradouro" value={values.logradouro} onChangeText={(value) => setValue('logradouro', value)} error={errors.logradouro} required />
-      <Field label="Número" value={values.numero} keyboardType="number-pad" onChangeText={(value) => setValue('numero', value)} error={errors.numero} />
-      <Field label="Complemento" value={values.complemento} onChangeText={(value) => setValue('complemento', value)} error={errors.complemento} />
-      <Field label="Bairro" value={values.bairro} onChangeText={(value) => setValue('bairro', value)} error={errors.bairro} required />
-      <Field label="Cidade" value={values.cidade} onChangeText={(value) => setValue('cidade', value)} error={errors.cidade} required />
-      <Field label="UF" value={values.uf} autoCapitalize="characters" maxLength={2} onChangeText={(value) => setValue('uf', value)} error={errors.uf} required />
+      <Field label="CEP" value={values.cep} focusRef={(input) => { fieldRefs.current.cep = input; }} onFieldLayout={(y) => { fieldPositions.current.cep = y; }} keyboardType="number-pad" onChangeText={(value) => setValue('cep', value)} error={errors.cep} required />
+      <Field label="Logradouro" value={values.logradouro} focusRef={(input) => { fieldRefs.current.logradouro = input; }} onFieldLayout={(y) => { fieldPositions.current.logradouro = y; }} onChangeText={(value) => setValue('logradouro', value)} error={errors.logradouro} required />
+      <Field label="Número" value={values.numero} focusRef={(input) => { fieldRefs.current.numero = input; }} onFieldLayout={(y) => { fieldPositions.current.numero = y; }} keyboardType="number-pad" onChangeText={(value) => setValue('numero', value)} error={errors.numero} />
+      <Field label="Complemento" value={values.complemento} focusRef={(input) => { fieldRefs.current.complemento = input; }} onFieldLayout={(y) => { fieldPositions.current.complemento = y; }} onChangeText={(value) => setValue('complemento', value)} error={errors.complemento} />
+      <Field label="Bairro" value={values.bairro} focusRef={(input) => { fieldRefs.current.bairro = input; }} onFieldLayout={(y) => { fieldPositions.current.bairro = y; }} onChangeText={(value) => setValue('bairro', value)} error={errors.bairro} required />
+      <Field label="Cidade" value={values.cidade} focusRef={(input) => { fieldRefs.current.cidade = input; }} onFieldLayout={(y) => { fieldPositions.current.cidade = y; }} onChangeText={(value) => setValue('cidade', value)} error={errors.cidade} required />
+      <Field label="UF" value={values.uf} focusRef={(input) => { fieldRefs.current.uf = input; }} onFieldLayout={(y) => { fieldPositions.current.uf = y; }} autoCapitalize="characters" maxLength={2} onChangeText={(value) => setValue('uf', value)} error={errors.uf} required />
       <Text accessibilityRole="header" style={styles.sectionTitle}>Localização</Text>
       <Text style={styles.muted}>Informe as coordenadas do imóvel.</Text>
-      <Field label="Latitude" value={values.latitude} keyboardType="decimal-pad" onChangeText={(value) => setValue('latitude', value)} error={errors.latitude} required />
-      <Field label="Longitude" value={values.longitude} keyboardType="decimal-pad" onChangeText={(value) => setValue('longitude', value)} error={errors.longitude} required />
+      <Field label="Latitude" value={values.latitude} focusRef={(input) => { fieldRefs.current.latitude = input; }} onFieldLayout={(y) => { fieldPositions.current.latitude = y; }} keyboardType="decimal-pad" onChangeText={(value) => setValue('latitude', value)} error={errors.latitude} required />
+      <Field label="Longitude" value={values.longitude} focusRef={(input) => { fieldRefs.current.longitude = input; }} onFieldLayout={(y) => { fieldPositions.current.longitude = y; }} keyboardType="decimal-pad" onChangeText={(value) => setValue('longitude', value)} error={errors.longitude} required />
       <PropertyButton title={pending ? 'Salvando…' : 'Salvar'} disabled={pending || editUncertain} onPress={() => void submit()} busy={pending} />
     </ScrollView>
   );
 }
 
-function Field({ label, error, required = false, ...props }: {
+function Field({ label, error, required = false, focusRef, onFieldLayout, ...props }: {
   readonly label: string; readonly error?: string; readonly required?: boolean;
+  readonly focusRef?: (input: TextInput | null) => void;
+  readonly onFieldLayout?: (y: number) => void;
   readonly value: string; readonly onChangeText: (value: string) => void;
   readonly keyboardType?: 'default' | 'decimal-pad' | 'number-pad'; readonly autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters'; readonly maxLength?: number;
 }) {
-  return <View style={styles.field}><Text>{label}{required ? ' *' : ''}</Text><TextInput accessibilityLabel={`${label}${required ? ', obrigatório' : ''}`} accessibilityHint={error} style={styles.input} {...props} />{error ? <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}</View>;
+  return <View style={styles.field} onLayout={(event) => onFieldLayout?.(event.nativeEvent.layout.y)}><Text>{label}{required ? ' *' : ''}</Text><TextInput ref={focusRef} accessibilityLabel={`${label}${required ? ', obrigatório' : ''}`} accessibilityHint={error} style={[styles.input, error && styles.inputError]} {...props} />{error ? <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}</View>;
 }
 
 const styles = StyleSheet.create({
-  list: { flex: 1 }, listHeader: { gap: 12 },
+  list: { flex: 1 }, listHeader: { gap: 12 }, loadingList: { gap: 12 }, loadingPlaceholder: { minHeight: 80, borderRadius: 16, backgroundColor: '#F0EDE5', alignItems: 'center', justifyContent: 'center', gap: 6 },
   container: { flexGrow: 1, padding: 16, gap: 12, backgroundColor: '#F8F4EB' }, center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16 },
   heading: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'center' }, title: { fontSize: 24, fontWeight: '700', color: '#1B2421' },
   detailCard: { borderWidth: 1, borderColor: '#DDDAD1', backgroundColor: '#FFFDFA', borderRadius: 16, padding: 16, gap: 8 },
@@ -401,7 +440,8 @@ const styles = StyleSheet.create({
   sectionTitle: { color: '#10251D', fontSize: 18, fontWeight: '700', marginTop: 8 },
   muted: { color: '#53655C' }, status: { color: '#005B44', fontWeight: '700' },
   focused: { borderWidth: 3, borderColor: '#175E55' },
-  error: { borderColor: '#A3262E', borderWidth: 1, padding: 8, gap: 8 }, errorText: { color: '#A3262E' },
+  error: { minHeight: 220, borderColor: '#E9B8B5', borderWidth: 1, borderRadius: 16, backgroundColor: '#FAE4E1', padding: 24, gap: 12, alignItems: 'center', justifyContent: 'center' }, errorTitle: { color: '#1B2421', fontSize: 18, fontWeight: '700', textAlign: 'center' }, errorMessage: { color: '#1B2421', fontSize: 16, textAlign: 'center' }, errorAction: { alignSelf: 'center' }, errorText: { color: '#A3262E' },
+  inputError: { borderColor: '#A3262E', borderWidth: 2 },
   field: { gap: 4 }, input: { borderWidth: 1, borderColor: '#6B7A74', backgroundColor: '#FFFFFF', color: '#1B2421', borderRadius: 12, padding: 10, minHeight: 48 }, actions: { gap: 12 },
   listStatusBadge: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: '#DCF1E8' },
   listStatusInactive: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: '#E6EBE8' },
@@ -411,12 +451,13 @@ const styles = StyleSheet.create({
   detailValue: { color: '#1B2421', fontWeight: '600', flexShrink: 1, textAlign: 'right' },
   propertyButton: { minHeight: 48, borderRadius: 14, backgroundColor: '#005B44', paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center' },
   propertyButtonOutline: { backgroundColor: '#FFFDFA', borderWidth: 1, borderColor: '#005B44' },
+  propertyButtonDangerSolid: { backgroundColor: '#B91C1C' },
   propertyButtonDanger: { backgroundColor: '#FBE9E6', borderWidth: 1, borderColor: '#A3262E' },
   propertyButtonBack: { alignSelf: 'flex-start', paddingHorizontal: 0, backgroundColor: 'transparent' },
   propertyButtonFocused: { borderWidth: 3, borderColor: '#175E55' },
   propertyButtonText: { color: '#FFFFFF', fontWeight: '700', textAlign: 'center' },
   propertyButtonOutlineText: { color: '#005B44' }, propertyButtonDangerText: { color: '#A3262E' }, propertyButtonBackText: { color: '#005B44' },
-  modalOverlay: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0, 0, 0, 0.45)' },
+  modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0, 0, 0, 0.45)' },
   modalScroll: { flexGrow: 0, maxHeight: '90%' },
-  modalCard: { gap: 16, padding: 20, borderRadius: 16, backgroundColor: '#FFFFFF' }, modalTitle: { fontSize: 20, fontWeight: '700' },
+  modalCard: { gap: 16, padding: 20, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: '#FFFDFA' }, modalHandle: { alignSelf: 'center', width: 48, height: 5, borderRadius: 3, backgroundColor: '#D4D1C9' }, modalTitle: { fontSize: 20, fontWeight: '700' },
 });

@@ -33,6 +33,7 @@ export async function loadClientDashboard(imoveis: Pick<ImoveisApi, 'list'>, ser
   const own = services.filter((item) => propertyIds.has(item.imovelId));
   const byDate = (a: Servico, b: Servico) => a.inicioPrevisto.localeCompare(b.inicioPrevisto);
   return {
+    properties: properties.filter((item) => item.status === 'Ativo'),
     pending: own.filter((item) => ['AguardandoPagamento', 'AguardandoSelecao'].includes(item.status)).sort(byDate),
     upcoming: own.filter((item) => ['AguardandoAceite', 'Aceito', 'EmExecucao'].includes(item.status)).sort(byDate),
   };

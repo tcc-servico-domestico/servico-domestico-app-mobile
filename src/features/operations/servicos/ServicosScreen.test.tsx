@@ -10,7 +10,7 @@ const testWindow = vi.hoisted(() => ({ fontScale: 1 }));
 
 vi.mock('@expo/vector-icons/MaterialCommunityIcons', () => ({ default: () => null }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', async () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: (callback: () => void) => React.useEffect(callback, [callback]) }));
 vi.mock('@/src/features/operations/pagamentos/paymentTrackingStore', () => ({ paymentTrackingStore: { save: vi.fn() } }));
 vi.mock('react-native', async () => {
   const R = await import('react');
@@ -19,6 +19,130 @@ vi.mock('react-native', async () => {
 });
 
 describe('revisão da solicitação', () => {
+  it('apresenta carregamento enquanto a lista de serviços está pendente', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    const list = vi.fn().mockImplementation(() => new Promise(() => {}));
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={{ ...runtime.servicosApi, list }} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />); });
+    const rendered = JSON.stringify(view.toJSON());
+    expect(rendered).toContain('Carregando serviços');
+    expect(rendered).not.toContain('Nenhum serviço em aberto');
+    await act(async () => view.unmount());
+  });
+  it('distingue falha de lista vazia e recupera serviços ao tentar novamente', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    const list = vi.fn().mockRejectedValueOnce(new Error('Falha sintética')).mockImplementation((input) => runtime.servicosApi.list(input));
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={{ ...runtime.servicosApi, list }} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />); });
+    expect(JSON.stringify(view.toJSON())).toContain('Não foi possível carregar');
+    expect(JSON.stringify(view.toJSON())).not.toContain('Nenhum serviço em aberto');
+    const retry = view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === 'Tentar novamente')!;
+    await act(async () => retry.props.onPress());
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(view.toJSON())).toContain('Aguardando escolha de profissional');
+    await act(async () => view.unmount());
+  });
+  it('mostra o imóvel autorizado no cartão e mantém serviços visíveis se a consulta de imóveis falhar', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    const props = { session: { userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any, servicosApi: runtime.servicosApi, ofertasApi: runtime.ofertasApi };
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen {...props} imoveisApi={runtime.imoveisApi} />); });
+    expect(JSON.stringify(view.toJSON())).toContain('Imóvel sintético para demonstração');
+    await act(async () => view.unmount());
+    const unavailable = { ...runtime.imoveisApi, list: vi.fn().mockRejectedValue(new Error('indisponível')) };
+    await act(async () => { view = create(<ServicosScreen {...props} imoveisApi={unavailable} />); });
+    expect(JSON.stringify(view.toJSON())).toContain('Aguardando escolha de profissional');
+    expect(JSON.stringify(view.toJSON())).not.toContain('Imóvel sintético para demonstração');
+    await act(async () => view.unmount());
+    const inactive = { ...runtime.imoveisApi, list: vi.fn().mockResolvedValue({ items: [{ id: 'demo-imovel-01', descricao: 'Imóvel inativo', status: 'Inativo' }], page: 1, pageSize: 100, total: 1 }) };
+    await act(async () => { view = create(<ServicosScreen {...props} imoveisApi={inactive} />); });
+    expect(JSON.stringify(view.toJSON())).toContain('Aguardando escolha de profissional');
+    expect(JSON.stringify(view.toJSON())).not.toContain('Imóvel inativo');
+    await act(async () => view.unmount());
+  });
+  it('não consulta imóveis para uma experiência exclusivamente profissional', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    const listProperties = vi.fn();
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen session={{ userId: 'p', roles: ['Profissional'] } as any} servicosApi={runtime.servicosApi} ofertasApi={runtime.ofertasApi} imoveisApi={{ ...runtime.imoveisApi, list: listProperties }} />); });
+    expect(listProperties).not.toHaveBeenCalled();
+    await act(async () => view.unmount());
+  });
+  it('posiciona e foca o primeiro campo inválido ao pedir revisão', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    const scrollTo = vi.fn();
+    const focus = vi.fn();
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={runtime.servicosApi} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />, { createNodeMock: (node) => node.type === 'scroll' ? { scrollTo } : node.type === 'input' ? { focus } : null }); });
+    const button = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+    await act(async () => button('Novo serviço').props.onPress());
+    await act(async () => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityRole === 'radio')!.props.onPress());
+    for (const [label, value] of [['Data inicial', '10/12/2099'], ['Hora inicial', '09:00'], ['Data final', '10/12/2099'], ['Hora final', '12:00']]) {
+      const field = view.root.findAllByType('input').find((node) => node.props.accessibilityLabel?.startsWith(label))!;
+      await act(async () => field.props.onChangeText(value));
+    }
+    const valueContainer = view.root.findAllByType('view').find((node) => node.props.onLayout && node.findAllByType('input').some((input) => input.props.accessibilityLabel === 'Valor (R$), obrigatório'))!;
+    await act(async () => valueContainer.props.onLayout({ nativeEvent: { layout: { y: 650 } } }));
+    await act(async () => button('Revisar pedido').props.onPress());
+    expect(scrollTo).toHaveBeenCalledWith({ y: 570, animated: false });
+    expect(focus).toHaveBeenCalledOnce();
+    expect(JSON.stringify(view.toJSON())).toContain('Informe um valor positivo');
+    await act(async () => view.unmount());
+  });
+  it('remove o erro da tarefa ao editar sem limpar erros dos outros campos', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const runtime = createOfflineDemoRuntime();
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={runtime.servicosApi} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />); });
+    const button = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+    await act(async () => button('Novo serviço').props.onPress());
+    await act(async () => button('Revisar pedido').props.onPress());
+    expect(JSON.stringify(view.toJSON())).toContain('A checklist deve ter entre 1 e 300 caracteres');
+    const field = view.root.findAllByType('input').find((node) => node.props.accessibilityLabel === 'Checklist 1, obrigatório')!;
+    await act(async () => field.props.onChangeText('Limpar cozinha'));
+    expect(JSON.stringify(view.toJSON())).not.toContain('A checklist deve ter entre 1 e 300 caracteres');
+    expect(JSON.stringify(view.toJSON())).toContain('Informe um valor positivo');
+    await act(async () => view.unmount());
+  });
+  it('seleciona imóvel criado ao retornar e mantém o rascunho', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const serviceList = vi.fn().mockResolvedValue({ items: [], page: 1, total: 0 });
+    const propertyList = vi.fn().mockResolvedValue({ items: [{ id: 'novo', descricao: 'Nova casa', endereco: { logradouro: 'Rua', cidade: 'Cidade', uf: 'SP' } }], page: 1, total: 1 });
+    const handled = vi.fn();
+    const props = { session: { userId: 'u', roles: ['Cliente'] } as any, servicosApi: { list: serviceList } as any, ofertasApi: {} as any, imoveisApi: { list: propertyList } as any };
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ServicosScreen {...props} />); });
+    const button = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+    await act(async () => button('Novo serviço').props.onPress());
+    await act(async () => view.root.findAllByType('input').find((node) => node.props.accessibilityLabel?.startsWith('Valor'))!.props.onChangeText('120,00'));
+    await act(async () => view.update(<ServicosScreen {...props} createdPropertyId="novo" onCreatedPropertyHandled={handled} />));
+    expect(handled).toHaveBeenCalledOnce();
+    expect(view.root.findAllByType('input').find((node) => node.props.accessibilityLabel?.startsWith('Valor'))!.props.value).toBe('120,00');
+    expect(view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === 'Nova casa, Cidade/SP')!.props.accessibilityState.checked).toBe(true);
+    await act(async () => view.unmount());
+  });
+  it('não revisa uma seleção que deixou de constar na lista', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const list = vi.fn().mockResolvedValue({ items: [{ id: 'outro', descricao: 'Outra casa', endereco: { logradouro: 'Rua', cidade: 'Cidade', uf: 'SP' } }], page: 1, total: 1 });
+    const handled = vi.fn();
+    let view!: ReactTestRenderer;
+    const props = { session: { userId: 'u', roles: ['Cliente'] } as any, servicosApi: { list: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0 }) } as any, ofertasApi: {} as any, imoveisApi: { list } as any };
+    await act(async () => { view = create(<ServicosScreen {...props} />); });
+    const button = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+    await act(async () => button('Novo serviço').props.onPress());
+    const fill = async (label: string, value: string) => { await act(async () => view.root.findAllByType('input').find((node) => node.props.accessibilityLabel?.startsWith(label))!.props.onChangeText(value)); };
+    await fill('Data inicial', '10/12/2099'); await fill('Hora inicial', '09:00'); await fill('Data final', '10/12/2099'); await fill('Hora final', '12:00'); await fill('Valor', '120,00'); await fill('Checklist 1', 'Limpar');
+    await act(async () => view.update(<ServicosScreen {...props} createdPropertyId="ausente" onCreatedPropertyHandled={handled} />));
+    await act(async () => button('Revisar pedido').props.onPress());
+    expect(JSON.stringify(view.toJSON())).toContain('Selecione um imóvel disponível na lista.');
+    expect(JSON.stringify(view.toJSON())).not.toContain('Revise seu pedido');
+    await act(async () => view.unmount());
+  });
   it('mostra o aviso de conta dupla na lista e não no formulário', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const list = vi.fn().mockResolvedValue({ items: [], page: 1, total: 0 });
@@ -65,14 +189,19 @@ it('revisa sem enviar, preserva rascunho ao voltar e envia somente ao confirmar'
   await fill('Data inicial', '10/12/2099'); await fill('Hora inicial', '09:00');
   await fill('Data final', '10/12/2099'); await fill('Hora final', '12:00');
   await fill('Valor', '120,00'); await fill('Checklist 1', 'Limpar');
+  await act(async () => button('Adicionar checklist').props.onPress());
+  await fill('Checklist 2', 'Organizar');
+  await act(async () => button('Mover checklist 2 para cima').props.onPress());
   await act(async () => button('Revisar pedido').props.onPress());
   expect(createService).not.toHaveBeenCalled();
   expect(JSON.stringify(view.toJSON())).toContain('Revise seu pedido');
+  expect(JSON.stringify(view.toJSON())).toMatch(/Organizar.*Limpar/);
   await act(async () => button('Voltar e editar').props.onPress());
   expect(view.root.findAllByType('input').find((node) => node.props.accessibilityLabel?.startsWith('Valor'))!.props.value).toBe('120,00');
   await act(async () => button('Revisar pedido').props.onPress());
   await act(async () => { await button('Confirmar solicitação').props.onPress(); });
   expect(createService).toHaveBeenCalledOnce();
+  expect(JSON.stringify(createService.mock.calls[0][0])).toMatch(/Organizar.*Limpar/);
   await act(async () => { button('Enviando…').props.onPress(); });
   expect(createService).toHaveBeenCalledOnce();
   await act(async () => view.unmount());
@@ -426,5 +555,48 @@ it('percorre matching e envia oferta apenas após confirmação no modo offline'
   expect(offers.total).toBe(1);
   expect(offers.items[0].status).toBe('Pendente');
   expect((await runtime.servicosApi.get(offers.items[0].servicoId)).status).toBe('AguardandoAceite');
+  await act(async () => view.unmount());
+});
+
+
+it('permite atualizar a lista após matching vazio sem confundi-lo com erro', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const runtime = createOfflineDemoRuntime();
+  const listCompatibleProfessionals = vi.fn()
+    .mockResolvedValueOnce({ items: [], page: 1, pageSize: 50, total: 0 })
+    .mockImplementation((id, input) => runtime.servicosApi.listCompatibleProfessionals(id, input));
+  const api = { ...runtime.servicosApi, listCompatibleProfessionals };
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={api} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />); });
+  const pressable = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+  const service = view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel?.startsWith('Ver serviço:'))!;
+  await act(async () => service.props.onPress());
+  await act(async () => pressable('Escolher profissional').props.onPress());
+  expect(JSON.stringify(view.toJSON())).toContain('Nenhum profissional disponível');
+  await act(async () => pressable('Atualizar lista').props.onPress());
+  expect(listCompatibleProfessionals).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(view.toJSON())).toContain('Profissional sintético A');
+  await act(async () => view.unmount());
+});
+
+
+it('apresenta falha de matching e permite consultar novamente', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const runtime = createOfflineDemoRuntime();
+  const listCompatibleProfessionals = vi.fn().mockRejectedValueOnce(new Error('Falha de conexão sintética.'))
+    .mockImplementation((id, input) => runtime.servicosApi.listCompatibleProfessionals(id, input));
+  const api = { ...runtime.servicosApi, listCompatibleProfessionals };
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<ServicosScreen session={{ userId: 'demo-cliente-profissional', roles: ['Cliente'] } as any} servicosApi={api} ofertasApi={runtime.ofertasApi} imoveisApi={runtime.imoveisApi} />); });
+  const pressable = (label: string) => view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel === label)!;
+  const service = view.root.findAllByType('pressable' as React.ElementType).find((node) => node.props.accessibilityLabel?.startsWith('Ver serviço:'))!;
+  await act(async () => service.props.onPress());
+  await act(async () => pressable('Escolher profissional').props.onPress());
+  expect(JSON.stringify(view.toJSON())).toContain('Falha de conexão sintética');
+  expect(JSON.stringify(view.toJSON())).not.toContain('Nenhum profissional disponível');
+  const retry = pressable('Tentar novamente');
+  await act(async () => retry.props.onPress());
+  expect(listCompatibleProfessionals).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(view.toJSON())).toContain('Profissional sintético A');
   await act(async () => view.unmount());
 });

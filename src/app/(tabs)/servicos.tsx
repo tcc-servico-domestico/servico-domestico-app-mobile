@@ -13,9 +13,9 @@ export default function ServicosRoute() {
   const { session, status } = useAuth();
   const { role } = useExperience();
   const router = useRouter();
-  const { novo, atendimento, agenda } = useLocalSearchParams<{ novo?: string; atendimento?: string; agenda?: string }>();
+  const { novo, atendimento, agenda, imovelCriado } = useLocalSearchParams<{ novo?: string; atendimento?: string; agenda?: string; imovelCriado?: string }>();
   if (status === 'loading' || !session) return <View style={{ flex: 1, justifyContent: 'center' }}><ActivityIndicator accessibilityLabel="Carregando sessão" /></View>;
   return <View style={{ flex: 1 }}>
-    <ServicosScreen key={`${session.userId}-${role}`} mixedRoleList={role === 'Cliente' && session.roles.includes('Profissional')} openCreateToken={novo} onCreateOpened={() => router.setParams({ novo: undefined })} openServiceId={atendimento} onServiceOpened={() => router.setParams({ atendimento: undefined })} openProfessionalServiceId={agenda} onProfessionalServiceOpened={() => router.setParams({ agenda: undefined })} avaliacoesApi={avaliacoesApi} servicosApi={servicosApi} ofertasApi={ofertasApi} imoveisApi={imoveisApi} session={{ ...session, roles: [role] }} />
+    <ServicosScreen key={`${session.userId}-${role}`} mixedRoleList={role === 'Cliente' && session.roles.includes('Profissional')} openCreateToken={novo} onCreateOpened={() => router.setParams({ novo: undefined })} createdPropertyId={imovelCriado} onCreatedPropertyHandled={() => router.setParams({ imovelCriado: undefined })} openServiceId={atendimento} onServiceOpened={() => router.setParams({ atendimento: undefined })} openProfessionalServiceId={agenda} onProfessionalServiceOpened={() => router.setParams({ agenda: undefined })} avaliacoesApi={avaliacoesApi} servicosApi={servicosApi} ofertasApi={ofertasApi} imoveisApi={imoveisApi} session={{ ...session, roles: [role] }} />
   </View>;
 }

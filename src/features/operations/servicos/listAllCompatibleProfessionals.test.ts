@@ -12,4 +12,15 @@ describe('paginação de profissionais compatíveis', () => {
     const listCompatibleProfessionals = vi.fn().mockResolvedValue({ items: [], total: 1, page: 1, pageSize: 20 });
     await expect(listAllCompatibleProfessionals({ listCompatibleProfessionals }, 'servico')).rejects.toThrow('incompleta');
   });
+  it('rejeita página repetida, profissionais duplicados e total alterado', async () => {
+    const first = { items: [{ profissionalId: 'a' }], total: 2, page: 1, pageSize: 20 };
+    for (const second of [
+      { items: [{ profissionalId: 'b' }], total: 2, page: 1, pageSize: 20 },
+      { items: [{ profissionalId: 'a' }], total: 2, page: 2, pageSize: 20 },
+      { items: [{ profissionalId: 'b' }], total: 3, page: 2, pageSize: 20 },
+    ]) {
+      const listCompatibleProfessionals = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      await expect(listAllCompatibleProfessionals({ listCompatibleProfessionals }, 'servico')).rejects.toThrow('incompleta');
+    }
+  });
 });

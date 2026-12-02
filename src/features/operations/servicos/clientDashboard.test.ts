@@ -7,6 +7,7 @@ describe('painel do cliente', () => {
     const servicos = { list: vi.fn().mockImplementation(({ page }: { page: number }) => Promise.resolve({ page, pageSize: 1, total: 2, items: page === 1 ? [{ id: '1', imovelId: 'outro', status: 'Aceito', inicioPrevisto: '2026-12-01' }] : [{ id: '2', imovelId: 'meu', status: 'AguardandoPagamento', inicioPrevisto: '2026-12-02' }] })) } as any;
     const result = await loadClientDashboard(imoveis, servicos);
     expect(result.pending.map((item) => item.id)).toEqual(['2']);
+    expect(result.properties.map((item) => item.id)).toEqual(['meu']);
     expect(result.upcoming).toEqual([]);
     expect(servicos.list).toHaveBeenCalledTimes(2);
   });

@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Button, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Button, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Avaliacao, AvaliacoesApi, ResumoAvaliacoes } from '../contracts/avaliacoes';
 import { HttpProblemError } from '@/src/shared/contracts/http';
 import type { Page } from '../contracts/imoveis';
 
-type Props = { api: AvaliacoesApi; onBack: () => void } &
+type Props = { api: AvaliacoesApi; onBack: () => void; reputacao?: { readonly media: number; readonly quantidade: number } } &
   ({ profissionalId: string; nomeExibicao?: string } | { profissionalId?: undefined; nomeExibicao?: undefined });
 
-export function AvaliacoesScreen({ api, profissionalId, nomeExibicao, onBack }: Props) {
+export function AvaliacoesScreen({ api, profissionalId, nomeExibicao, reputacao, onBack }: Props) {
   const [pagina, setPagina] = useState(1);
   const [tentativa, setTentativa] = useState(0);
   const [resultado, setResultado] = useState<Page<Avaliacao> | ResumoAvaliacoes | null>(null);
@@ -36,11 +36,13 @@ export function AvaliacoesScreen({ api, profissionalId, nomeExibicao, onBack }: 
   };
 
   return <ScrollView contentContainerStyle={styles.container}>
-    <Button title="Voltar" onPress={onBack} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Voltar" onPress={onBack} style={styles.back}><Text style={styles.backText}>‹  Voltar</Text></Pressable>
     <Text accessibilityRole="header" style={styles.title}>
       {profissionalId ? 'Avaliações do profissional' : 'Minhas avaliações'}
     </Text>
-    {nomeExibicao ? <Text>{nomeExibicao}</Text> : null}
+    {nomeExibicao ? <Text style={styles.name}>{nomeExibicao}</Text> : null}
+    {profissionalId && reputacao && reputacao.quantidade > 0 ? <View style={styles.summary}><Text style={styles.summaryText}>★ {reputacao.media.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ({reputacao.quantidade} {reputacao.quantidade === 1 ? 'avaliação' : 'avaliações'})</Text></View> : null}
+    {profissionalId ? <Text style={styles.privacy}>Para proteger quem avaliou, não mostramos nomes, datas nem endereços dos atendimentos.</Text> : null}
     {erro === 'indisponivel' ? (
       <Text accessibilityRole="alert">As avaliações deste profissional estão indisponíveis.</Text>
     ) : erro ? <>
@@ -49,7 +51,7 @@ export function AvaliacoesScreen({ api, profissionalId, nomeExibicao, onBack }: 
     </> : !resultado ? <ActivityIndicator accessibilityLabel="Carregando avaliações" /> : 'items' in resultado ? <>
       {resultado.total === 0 ? <Text>Ainda não há avaliações.</Text> : resultado.items.map((item, indice) => (
         <View key={indice} style={styles.card}>
-          <Text style={styles.nota}>Nota: {item.nota}/5</Text>
+          <Text accessibilityLabel={`Nota ${item.nota} de 5`} style={styles.nota}>{'★'.repeat(Math.max(0, Math.min(5, Math.floor(item.nota || 0))))}{'☆'.repeat(5 - Math.max(0, Math.min(5, Math.floor(item.nota || 0))))}</Text>
           <Text>{item.comentario}</Text>
         </View>
       ))}
@@ -64,8 +66,10 @@ export function AvaliacoesScreen({ api, profissionalId, nomeExibicao, onBack }: 
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 12 },
+  container: { flexGrow: 1, padding: 16, gap: 12, backgroundColor: '#F8F4EB' },
+  back: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start' }, backText: { color: '#005B44', fontWeight: '700' },
+  name: { fontSize: 18, color: '#10251D', fontWeight: '700' }, summary: { padding: 18, alignItems: 'center', borderRadius: 16, borderWidth: 1, borderColor: '#DDDAD1', backgroundColor: '#FFFDFA' }, summaryText: { color: '#10251D', fontSize: 16, fontWeight: '700' }, privacy: { color: '#465550', marginVertical: 8 },
   title: { fontSize: 24, fontWeight: '700' },
-  card: { borderColor: '#ddd', borderWidth: 1, borderRadius: 8, padding: 12, gap: 4 },
-  nota: { fontWeight: '600' },
+  card: { borderColor: '#DDDAD1', backgroundColor: '#FFFDFA', borderWidth: 1, borderRadius: 16, padding: 16, gap: 8 },
+  nota: { fontWeight: '700', color: '#A05A00', fontSize: 17 },
 });
